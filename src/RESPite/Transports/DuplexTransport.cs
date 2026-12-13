@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using System.Threading.Tasks;
 
 namespace RESPite.Transports;
@@ -55,6 +56,17 @@ public abstract class DuplexTransport : IBufferWriter<byte>, IAsyncDisposable
     /// </summary>
     /// <remarks>Valid once the transport is connected; consumers check it before first use.</remarks>
     public virtual bool IsEncrypted => false;
+
+    /// <summary>
+    /// The endpoint this transport actually reached, when it knows one; null (the default) otherwise.
+    /// </summary>
+    /// <remarks>
+    /// Valid once the transport is connected. Consumers use it where the address matters more than the name
+    /// dialled: for example, to tell whether the connection stays inside a deployment's network, or whether
+    /// a host name has moved on to a different address since. A transport over a socket can return the
+    /// socket's remote endpoint.
+    /// </remarks>
+    public virtual EndPoint? RemoteEndPoint => null;
 
     public abstract ValueTask DisposeAsync();
 }

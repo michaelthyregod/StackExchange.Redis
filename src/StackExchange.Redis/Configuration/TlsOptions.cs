@@ -8,7 +8,7 @@ namespace StackExchange.Redis.Configuration;
 
 /// <summary>
 /// A read-only view over just the TLS-relevant parts of a <see cref="ConfigurationOptions"/>, for
-/// transports that own TLS themselves (see <see cref="Tunnel.ConnectTransportAsync"/>): a transport
+/// transports that own TLS themselves (see <see cref="Tunnel.ConnectTransportAsync(System.Net.EndPoint, System.Net.EndPoint, ConnectionType, TlsOptions, System.Threading.CancellationToken)"/>): a transport
 /// cannot honour an intent it cannot see, but it has no business with the rest of the configuration.
 /// </summary>
 /// <remarks>

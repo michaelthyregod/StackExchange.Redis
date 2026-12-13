@@ -203,6 +203,11 @@ namespace StackExchange.Redis
         internal Socket? VolatileSocket => Volatile.Read(ref _socket);
 
         /// <summary>
+        /// The endpoint this connection actually reached: the socket's, or what a tunnel-supplied transport reports.
+        /// </summary>
+        internal EndPoint? RemoteEndPoint => VolatileSocket?.RemoteEndPoint ?? Volatile.Read(ref _transport)?.RemoteEndPoint;
+
+        /// <summary>
         /// Whether this connection is encrypted, however that came about.
         /// </summary>
         /// <remarks>
@@ -331,7 +336,8 @@ namespace StackExchange.Redis
                 RESPite.Transports.DuplexTransport? transport;
                 try
                 {
-                    transport = await tunnel.ConnectTransportAsync(endpoint, bridge.ConnectionType, new(rawConfig), CancellationToken.None).ForAwait();
+                    // told the handoff target too, so a transport can follow a MOVING as the socket path does
+                    transport = await tunnel.ConnectTransportAsync(endpoint, connectTo, bridge.ConnectionType, new(rawConfig), CancellationToken.None).ForAwait();
                 }
                 catch (Exception ex)
                 {

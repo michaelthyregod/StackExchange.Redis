@@ -83,7 +83,7 @@ internal sealed partial class ServerEndPoint
             // classify the address we actually reached, not the endpoint we dialled - the latter is usually a
             // name, and where it resolved to is what decides whether we are inside the deployment's network
             configured = MaintenanceEndpointTypeResolver.Derive(
-                (connection.VolatileSocket?.RemoteEndPoint as IPEndPoint)?.Address,
+                (connection.RemoteEndPoint as IPEndPoint)?.Address,
                 connection.IsEncrypted);
         }
 
@@ -390,7 +390,7 @@ internal sealed partial class ServerEndPoint
             return;
         }
 
-        var current = (connection.VolatileSocket?.RemoteEndPoint as IPEndPoint)?.Address;
+        var current = (connection.RemoteEndPoint as IPEndPoint)?.Address;
 
         _ = HandoffAsync(budget, successor, current);
     }

@@ -1,1 +1,2 @@
 #nullable enable
+[SER009]virtual RESPite.Transports.DuplexTransport.RemoteEndPoint.get -> System.Net.EndPoint?

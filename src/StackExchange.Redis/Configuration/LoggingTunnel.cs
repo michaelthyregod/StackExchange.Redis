@@ -365,7 +365,11 @@ public abstract class LoggingTunnel : Tunnel
     protected abstract Stream Log(Stream stream, EndPoint endpoint, ConnectionType connectionType);
 
     /// <inheritdoc/>
-    public override async ValueTask<DuplexTransport?> ConnectTransportAsync(EndPoint endpoint, ConnectionType connectionType, TlsOptions tls, CancellationToken cancellationToken)
+    public override ValueTask<DuplexTransport?> ConnectTransportAsync(EndPoint endpoint, ConnectionType connectionType, TlsOptions tls, CancellationToken cancellationToken)
+        => ConnectTransportAsync(endpoint, endpoint, connectionType, tls, cancellationToken);
+
+    /// <inheritdoc/>
+    public override async ValueTask<DuplexTransport?> ConnectTransportAsync(EndPoint endpoint, EndPoint connectTo, ConnectionType connectionType, TlsOptions tls, CancellationToken cancellationToken)
     {
         if (_tail is null) return null; // nothing to wrap; the socket path applies
 
@@ -375,7 +379,7 @@ public abstract class LoggingTunnel : Tunnel
         // therefore the plaintext RESP either way: we sit above the tail's own encryption.
         if (_ssl) tls = tls.WithTls();
 
-        var transport = await _tail.ConnectTransportAsync(endpoint, connectionType, tls, cancellationToken).ForAwait();
+        var transport = await _tail.ConnectTransportAsync(endpoint, connectTo, connectionType, tls, cancellationToken).ForAwait();
         return transport is null ? null : Log(transport, endpoint, connectionType);
     }
 
@@ -543,6 +547,8 @@ public abstract class LoggingTunnel : Tunnel
         // the wrapper adds capture, not encryption; whether the bytes are encrypted is the inner
         // transport's assertion to make
         public override bool IsEncrypted => _inner.IsEncrypted;
+
+        public override EndPoint? RemoteEndPoint => _inner.RemoteEndPoint;
 
         public override Memory<byte> GetMemory(int sizeHint = 0) => _pending = _inner.GetMemory(sizeHint);
 
