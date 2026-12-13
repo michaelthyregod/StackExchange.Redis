@@ -56,13 +56,20 @@ namespace StackExchange.Redis.Configuration
         /// <see cref="RESPite.Transports.DuplexTransport.IsEncrypted"/>; if
         /// <see cref="TlsOptions.IsEnabled"/> is set and the transport reports otherwise, the
         /// connection is failed rather than used.
+        /// <para>
+        /// The library calls the overload that also takes the address to dial,
+        /// <see cref="ConnectTransportAsync(EndPoint, EndPoint, ConnectionType, TlsOptions, CancellationToken)"/>, whose
+        /// default implementation calls this one. A tunnel that wraps another should override and forward that
+        /// overload, as <see cref="LoggingTunnel"/> does: a wrapper that overrides only this one hides the dial target
+        /// from the tunnel it wraps, and forwarding here to a tunnel that implements only the other overload gets
+        /// null back, which quietly selects the socket path.
+        /// </para>
         /// </remarks>
         [Experimental(RESPite.Experiments.Transport, UrlFormat = RESPite.Experiments.UrlFormat)]
         public virtual ValueTask<RESPite.Transports.DuplexTransport?> ConnectTransportAsync(EndPoint endpoint, ConnectionType connectionType, TlsOptions tls, CancellationToken cancellationToken) => default;
 
         /// <summary>
-        /// Optionally supply the ENTIRE transport for this connection, as
-        /// <see cref="ConnectTransportAsync(EndPoint, ConnectionType, TlsOptions, CancellationToken)"/>, but also told
+        /// <see cref="ConnectTransportAsync(EndPoint, ConnectionType, TlsOptions, CancellationToken)"/>, also told
         /// where to dial. This is the overload the library calls; the default implementation calls the other,
         /// ignoring <paramref name="connectTo"/>.
         /// </summary>

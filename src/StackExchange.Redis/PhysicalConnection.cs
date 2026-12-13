@@ -205,7 +205,30 @@ namespace StackExchange.Redis
         /// <summary>
         /// The endpoint this connection actually reached: the socket's, or what a tunnel-supplied transport reports.
         /// </summary>
-        internal EndPoint? RemoteEndPoint => VolatileSocket?.RemoteEndPoint ?? Volatile.Read(ref _transport)?.RemoteEndPoint;
+        internal EndPoint? RemoteEndPoint => VolatileSocket?.RemoteEndPoint ?? TransportRemoteEndPoint(Volatile.Read(ref _transport));
+
+        /// <summary>
+        /// What a tunnel-supplied transport reports as its remote endpoint. That is user code, read during the
+        /// handshake and on the read loop, so a failure reads as unknown (null) rather than failing the connection.
+        /// An IPv4-mapped IPv6 address is reported as the IPv4 address it maps, so it compares equal to what an
+        /// IPv4 host name resolves to.
+        /// </summary>
+        private static EndPoint? TransportRemoteEndPoint(RESPite.Transports.DuplexTransport? transport)
+        {
+            if (transport is null) return null;
+            EndPoint? reported;
+            try
+            {
+                reported = transport.RemoteEndPoint;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            return reported is IPEndPoint { Address.IsIPv4MappedToIPv6: true } mapped
+                ? new IPEndPoint(mapped.Address.MapToIPv4(), mapped.Port)
+                : reported;
+        }
 
         /// <summary>
         /// Whether this connection is encrypted, however that came about.

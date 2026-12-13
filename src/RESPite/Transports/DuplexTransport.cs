@@ -58,13 +58,21 @@ public abstract class DuplexTransport : IBufferWriter<byte>, IAsyncDisposable
     public virtual bool IsEncrypted => false;
 
     /// <summary>
-    /// The endpoint this transport actually reached, when it knows one; null (the default) otherwise.
+    /// The address of the server node this transport is connected to, when it knows it; null (the default) otherwise.
     /// </summary>
     /// <remarks>
-    /// Valid once the transport is connected. Consumers use it where the address matters more than the name
-    /// dialled: for example, to tell whether the connection stays inside a deployment's network, or whether
-    /// a host name has moved on to a different address since. A transport over a socket can return the
-    /// socket's remote endpoint.
+    /// <para>
+    /// This must be the IP address the endpoint's host resolved to and that the transport actually connected to:
+    /// the node itself. A transport that reaches the node through anything in between (a gateway, a proxy, a
+    /// sidecar, an address translated by NAT) does not know the node's address and must return null.
+    /// </para>
+    /// <para>
+    /// Consumers act on it. During server maintenance it is compared with what the host name resolves to, to tell
+    /// whether the name has moved to a different node, and it decides whether the connection counts as inside the
+    /// deployment's network. A wrong address can therefore send a reconnect back to the node being retired, where
+    /// null only means "unknown" and falls back to safer defaults. A transport over a direct socket can return the
+    /// socket's remote endpoint. Valid once the transport is connected; it should not throw.
+    /// </para>
     /// </remarks>
     public virtual EndPoint? RemoteEndPoint => null;
 

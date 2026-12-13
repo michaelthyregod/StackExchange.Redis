@@ -365,6 +365,8 @@ public abstract class LoggingTunnel : Tunnel
     protected abstract Stream Log(Stream stream, EndPoint endpoint, ConnectionType connectionType);
 
     /// <inheritdoc/>
+    // A caller that has no dial target of its own dials the endpoint itself: forward to the overload that carries
+    // one, so the tail is always reached through the same (new) overload.
     public override ValueTask<DuplexTransport?> ConnectTransportAsync(EndPoint endpoint, ConnectionType connectionType, TlsOptions tls, CancellationToken cancellationToken)
         => ConnectTransportAsync(endpoint, endpoint, connectionType, tls, cancellationToken);
 
