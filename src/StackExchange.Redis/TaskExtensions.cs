@@ -86,17 +86,15 @@ namespace StackExchange.Redis
         /// <remarks>Inspired from <see href="https://github.com/dotnet/corefx/blob/81a246f3adf1eece3d981f1d8bb8ae9de12de9c6/src/Common/tests/System/Threading/Tasks/TaskTimeoutExtensions.cs#L15-L43"/>.</remarks>
         internal static async Task<bool> TimeoutAfter(this Task task, int timeoutMs)
         {
-            var cts = new CancellationTokenSource();
+            using var cts = new CancellationTokenSource();
             if (task == await Task.WhenAny(task, Task.Delay(timeoutMs, cts.Token)).ForAwait())
             {
                 cts.Cancel();
                 await task.ForAwait();
                 return true;
             }
-            else
-            {
-                return false;
-            }
+
+            return false;
         }
     }
 }

@@ -87,9 +87,15 @@ default (`maintMovingEndpointType=Auto`), working out the right form per connect
 | **with TLS** | `internal-fqdn` | `external-fqdn` |
 
 The TLS split is about certificate validation: a certificate carrying DNS names cannot validate a bare address,
-so an encrypted connection asks for names. Where there is no address to classify - a tunnel, a custom transport,
-a Unix domain socket - the client asks for `none` rather than guessing, and falls back to reconnecting the way it
-originally connected.
+so an encrypted connection asks for names. Where there is no address to classify - a tunnel that supplies its own
+stream or transport with no socket, a Unix domain socket - the client asks for `none` rather than guessing, and falls
+back to reconnecting the way it originally connected.
+
+A tunnel that does connect a socket, such as the built-in HTTP proxy (`tunnel=http:...`), is classified by the address
+that socket reached, which is the proxy's. When the server names a replacement, the tunnel is told about it: the HTTP
+proxy asks for it in its `CONNECT`, and a custom `Tunnel` receives it as `connectTo` in
+`GetSocketConnectEndpointAsync(endpoint, connectTo, ...)` and `BeforeAuthenticateAsync(endpoint, connectTo, ...)`.
+The logical endpoint still decides identity and the TLS host.
 
 This matters more than it sounds. Without a named replacement, a handoff has to wait for DNS to be repointed,
 and DNS has been measured trailing the notification by anywhere from 4 to 19 seconds while the socket closes at

@@ -344,12 +344,17 @@ public abstract class LoggingTunnel : Tunnel
     }
 
     /// <inheritdoc/>
-    public override async ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken)
+    public override ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken)
+        => BeforeAuthenticateAsync(endpoint, endpoint, connectionType, socket, cancellationToken);
+
+    /// <inheritdoc/>
+    public override async ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, EndPoint connectTo, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken)
     {
         Stream? stream = null;
         if (_tail is not null)
         {
-            stream = await _tail.BeforeAuthenticateAsync(endpoint, connectionType, socket, cancellationToken).ForAwait();
+            // the tail gets connectTo too: a proxy behind us has to ask for the right address
+            stream = await _tail.BeforeAuthenticateAsync(endpoint, connectTo, connectionType, socket, cancellationToken).ForAwait();
         }
         stream ??= new NetworkStream(socket ?? throw new InvalidOperationException("No stream or socket available"));
         if (_ssl)
@@ -408,6 +413,15 @@ public abstract class LoggingTunnel : Tunnel
         return _tail is null
             ? base.GetSocketConnectEndpointAsync(endpoint, cancellationToken)
             : _tail.GetSocketConnectEndpointAsync(endpoint, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public override ValueTask<EndPoint?> GetSocketConnectEndpointAsync(EndPoint endpoint, EndPoint connectTo, CancellationToken cancellationToken)
+    {
+        // without a tail, the base decides: "dial the endpoint" becomes "dial connectTo", as with no tunnel at all
+        return _tail is null
+            ? base.GetSocketConnectEndpointAsync(endpoint, connectTo, cancellationToken)
+            : _tail.GetSocketConnectEndpointAsync(endpoint, connectTo, cancellationToken);
     }
 
 #pragma warning disable CS1998 // Async method lacks 'await' operators and will run synchronously - netfx back-compat mode

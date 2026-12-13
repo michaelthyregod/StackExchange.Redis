@@ -200,6 +200,12 @@ namespace StackExchange.Redis
         private bool _streamAdopted;
 
         private Socket? _socket;
+
+        /// <summary>
+        /// Where this connection is for, as decided when it started: the endpoint, or a <c>MOVING</c>'s named
+        /// replacement. Read once, because the handoff target expires, and a tunnel is told it twice.
+        /// </summary>
+        private EndPoint? _connectTo;
         internal Socket? VolatileSocket => Volatile.Read(ref _socket);
 
         /// <summary>
@@ -350,6 +356,7 @@ namespace StackExchange.Redis
                 Trace($"handoff: connecting to {Format.ToString(handoffTarget)} in place of {Format.ToString(endpoint)}");
                 connectTo = handoffTarget;
             }
+            _connectTo = connectTo;
             if (tunnel is not null)
             {
                 // A transport tunnel replaces the socket outright (the widest form of the existing
@@ -381,7 +388,8 @@ namespace StackExchange.Redis
                 }
                 else
                 {
-                    connectTo = await tunnel.GetSocketConnectEndpointAsync(endpoint, CancellationToken.None).ForAwait();
+                    // told where we would dial: a pass-through tunnel then dials it, and a proxy dials itself
+                    connectTo = await tunnel.GetSocketConnectEndpointAsync(endpoint, connectTo, CancellationToken.None).ForAwait();
                 }
             }
             if (connectTo is not null)
@@ -1058,6 +1066,7 @@ namespace StackExchange.Redis
             syncTimeoutDetected = 0;
             var now = Environment.TickCount;
             Interlocked.Exchange(ref lastBeatTickCount, now);
+            bool handshakeTimedOut = false;
 
             lock (_writtenAwaitingResponse)
             {
@@ -1095,8 +1104,9 @@ namespace StackExchange.Redis
                                 if (msg.IsHandshakeCompletion)
                                 {
                                     // Critical handshake validation timed out; note that this doesn't have a result-box,
-                                    // so doesn't get timed out via the async path above.
-                                    Shutdown(ConnectionFailureType.UnableToConnect);
+                                    // so doesn't get timed out via the async path above. Defer Shutdown() until after
+                                    // releasing _writtenAwaitingResponse to avoid lock-order inversion with servers.
+                                    handshakeTimedOut = true;
                                 }
                             }
                         }
@@ -1111,6 +1121,11 @@ namespace StackExchange.Redis
                         // perspective, and set a flag on the message so we don't keep doing it
                     }
                 }
+            }
+
+            if (handshakeTimedOut)
+            {
+                Shutdown(ConnectionFailureType.UnableToConnect);
             }
 
             // backstop for a tripped circuit-breaker: normally the trip worker actuates the teardown, but
@@ -1353,7 +1368,8 @@ namespace StackExchange.Redis
                 if (tunnel is not null)
                 {
                     _attemptStage = ConnectionAttemptStage.Tunnel;
-                    stream = await tunnel.BeforeAuthenticateAsync(bridge.ServerEndPoint.EndPoint, bridge.ConnectionType, socket, CancellationToken.None).ForAwait();
+                    var logical = bridge.ServerEndPoint.EndPoint;
+                    stream = await tunnel.BeforeAuthenticateAsync(logical, _connectTo ?? logical, bridge.ConnectionType, socket, CancellationToken.None).ForAwait();
                 }
 
                 static Stream DemandSocketStream(Socket? socket)

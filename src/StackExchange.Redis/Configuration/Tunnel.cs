@@ -21,6 +21,45 @@ namespace StackExchange.Redis.Configuration
         /// <remarks><c>null</c> should be returned if a socket is not required for this endpoint.</remarks>
         public virtual ValueTask<EndPoint?> GetSocketConnectEndpointAsync(EndPoint endpoint, CancellationToken cancellationToken) => new(endpoint);
 
+        /// <summary>
+        /// Gets the underlying socket endpoint to use when connecting to a logical endpoint, knowing the address the
+        /// library would dial without a tunnel. This is the overload the library calls.
+        /// </summary>
+        /// <param name="endpoint">The logical endpoint being connected to.</param>
+        /// <param name="connectTo">
+        /// Where the library would dial without a tunnel: usually <paramref name="endpoint"/> itself, but after a
+        /// server maintenance <c>MOVING</c> that names a replacement, that replacement, for as long as the announced
+        /// window lasts.
+        /// </param>
+        /// <param name="cancellationToken">Cancellation for the connect attempt.</param>
+        /// <remarks>
+        /// <para>
+        /// The default asks <see cref="GetSocketConnectEndpointAsync(EndPoint, CancellationToken)"/>, and where that
+        /// answers with <paramref name="endpoint"/> itself - "dial the endpoint", as the base implementation does -
+        /// dials <paramref name="connectTo"/> instead, which is what the library would have done without a tunnel. Any
+        /// other answer (a proxy's address, or <c>null</c> for no socket) is used as given.
+        /// </para>
+        /// <para>
+        /// A tunnel that sends the socket somewhere else, such as a proxy, should tell that hop about
+        /// <paramref name="connectTo"/>: see <see cref="BeforeAuthenticateAsync(EndPoint, EndPoint, ConnectionType, Socket?, CancellationToken)"/>.
+        /// A tunnel that wraps another should override and forward both new overloads, as
+        /// <see cref="LoggingTunnel"/> does; forwarding only the older ones loses <paramref name="connectTo"/>.
+        /// </para>
+        /// </remarks>
+        public virtual ValueTask<EndPoint?> GetSocketConnectEndpointAsync(EndPoint endpoint, EndPoint connectTo, CancellationToken cancellationToken)
+        {
+            var pending = GetSocketConnectEndpointAsync(endpoint, cancellationToken);
+            return pending.IsCompletedSuccessfully
+                ? new(Redirect(pending.Result, endpoint, connectTo))
+                : Awaited(pending, endpoint, connectTo);
+
+            static EndPoint? Redirect(EndPoint? answer, EndPoint endpoint, EndPoint connectTo)
+                => answer is not null && answer.Equals(endpoint) ? connectTo : answer;
+
+            static async ValueTask<EndPoint?> Awaited(ValueTask<EndPoint?> pending, EndPoint endpoint, EndPoint connectTo)
+                => Redirect(await pending.ForAwait(), endpoint, connectTo);
+        }
+
         internal virtual bool IsInbuilt => false; // only inbuilt tunnels get added to config strings
 
         /// <summary>
@@ -37,8 +76,29 @@ namespace StackExchange.Redis.Configuration
         public virtual ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken) => default;
 
         /// <summary>
+        /// Invoked on a connected endpoint before server authentication and other handshakes occur, knowing the address
+        /// the connection is for. This is the overload the library calls.
+        /// </summary>
+        /// <param name="endpoint">The logical endpoint being connected to.</param>
+        /// <param name="connectTo">
+        /// The address this connection should reach: usually <paramref name="endpoint"/> itself, but after a server
+        /// maintenance <c>MOVING</c> that names a replacement, that replacement. A proxy should ask its next hop for this
+        /// address (an HTTP <c>CONNECT</c> to it, for example) rather than for <paramref name="endpoint"/>.
+        /// </param>
+        /// <param name="connectionType">Whether this is the interactive or subscription connection.</param>
+        /// <param name="socket">The connected socket, if one was created.</param>
+        /// <param name="cancellationToken">Cancellation for the connect attempt.</param>
+        /// <remarks>
+        /// The default calls <see cref="BeforeAuthenticateAsync(EndPoint, ConnectionType, Socket?, CancellationToken)"/>,
+        /// ignoring <paramref name="connectTo"/>, so existing tunnels behave exactly as before. TLS still verifies against
+        /// <paramref name="endpoint"/>, as it does without a tunnel.
+        /// </remarks>
+        public virtual ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, EndPoint connectTo, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken)
+            => BeforeAuthenticateAsync(endpoint, connectionType, socket, cancellationToken);
+
+        /// <summary>
         /// Optionally supply the ENTIRE transport for this connection - the same hijack as
-        /// <see cref="BeforeAuthenticateAsync"/> one level deeper: instead of yielding a
+        /// <see cref="BeforeAuthenticateAsync(EndPoint, ConnectionType, Socket?, CancellationToken)"/> one level deeper: instead of yielding a
         /// <see cref="Stream"/> over a socket the library owns, yield a
         /// <see cref="RESPite.Transports.DuplexTransport"/> the tunnel owns, and no socket is created at
         /// all. Return null (the default for every existing tunnel) for the standard socket path.
@@ -98,12 +158,18 @@ namespace StackExchange.Redis.Configuration
 
             public override ValueTask<EndPoint?> GetSocketConnectEndpointAsync(EndPoint endpoint, CancellationToken cancellationToken) => new(Proxy);
 
-            public override async ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken)
+            public override ValueTask<EndPoint?> GetSocketConnectEndpointAsync(EndPoint endpoint, EndPoint connectTo, CancellationToken cancellationToken) => new(Proxy);
+
+            public override ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken)
+                => BeforeAuthenticateAsync(endpoint, endpoint, connectionType, socket, cancellationToken);
+
+            // the proxy is asked for connectTo: after a MOVING that names a replacement, that is where this connection goes
+            public override async ValueTask<Stream?> BeforeAuthenticateAsync(EndPoint endpoint, EndPoint connectTo, ConnectionType connectionType, Socket? socket, CancellationToken cancellationToken)
             {
                 if (socket is not null)
                 {
                     var encoding = Encoding.ASCII;
-                    var ep = Format.ToString(endpoint);
+                    var ep = Format.ToString(connectTo);
                     const string Prefix = "CONNECT ", Suffix = " HTTP/1.1\r\n\r\n", ExpectedResponse1 = "HTTP/1.1 200 OK\r\n\r\n", ExpectedResponse2 = "HTTP/1.1 200 Connection established\r\n\r\n";
                     byte[] chunk = ArrayPool<byte>.Shared.Rent(Math.Max(
                         encoding.GetByteCount(Prefix) + encoding.GetByteCount(ep) + encoding.GetByteCount(Suffix),

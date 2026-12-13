@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using StackExchange.Redis.Availability;
 using StackExchange.Redis.Tests.Helpers;
@@ -407,6 +408,185 @@ public class BasicMultiGroupTests(ITestOutputHelper log)
         for (int i = 0; i < 5; i++)
         {
             capture.AssertTakeFirst($"[conn] chan: jkl{i}"); // receives the message from itself
+        }
+    }
+
+    private static async Task WaitWithTimeoutAsync(Task task, TimeSpan timeout)
+    {
+        var completed = await Task.WhenAny(task, Task.Delay(timeout, TestContext.Current.CancellationToken));
+        if (completed != task)
+        {
+            throw new TimeoutException($"Task did not complete within {timeout}.");
+        }
+        await task;
+    }
+
+    private sealed class GatedProbe(Func<HealthCheckContext, Task<HealthCheckResult>> check) : HealthCheckProbe
+    {
+        public override Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context) => check(context);
+    }
+    [Fact]
+    public async Task AddAsync_DisposedWhileProbing_DoesNotLeakMemberOrFireAdded()
+    {
+        using var server0 = new InProcessTestServer(log, endpoint: new DnsEndPoint("a0", 6379));
+        using var server1 = new InProcessTestServer(log, endpoint: new DnsEndPoint("a1", 6379));
+
+        var m1Entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var m1Release = new TaskCompletionSource<HealthCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        HealthCheck check = new HealthCheck.Builder
+        {
+            ProbeCount = 1,
+            Probe = new GatedProbe(_ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    return Task.FromResult(HealthCheckResult.Healthy);
+                }
+                m1Entered.TrySetResult(true);
+                return m1Release.Task;
+            }),
+        };
+
+        MultiGroupOptions options = new MultiGroupOptions.Builder
+        {
+            HealthCheck = check,
+            HealthCheckInterval = TimeSpan.MaxValue,
+        };
+
+        var conn = await ConnectionMultiplexer.ConnectGroupAsync([new ConnectionGroupMember(server0.GetClientConfig(), "m0")], options);
+        var addedMember = new ConnectionGroupMember(server1.GetClientConfig(), "m1");
+
+        bool disposed = false;
+        int eventsAfterDispose = 0;
+        conn.ConnectionChanged += (_, _) =>
+        {
+            if (Volatile.Read(ref disposed)) Interlocked.Increment(ref eventsAfterDispose);
+        };
+
+        var addTask = conn.AddAsync(addedMember);
+        await WaitWithTimeoutAsync(m1Entered.Task, TimeSpan.FromSeconds(5));
+        var addedMuxer = addedMember.Multiplexer;
+
+        await conn.DisposeAsync();
+        Volatile.Write(ref disposed, true);
+        m1Release.TrySetResult(HealthCheckResult.Healthy);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => WaitWithTimeoutAsync(addTask, TimeSpan.FromSeconds(5)));
+
+        // Allow any worker-queued ConnectionChanged callback to run.
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, Volatile.Read(ref eventsAfterDispose));
+        Assert.Equal(0, conn.GetMembers().Length);
+        Assert.Null(addedMember.ClearMultiplexer());
+        Assert.True(addedMuxer.IsDisposed);
+    }
+
+    [Fact]
+    public async Task RunHealthCheckAsync_DisposedWhileProbing_DoesNotFireConnectionChangedAfterDispose()
+    {
+        using var server0 = new InProcessTestServer(log, endpoint: new DnsEndPoint("d0", 6379));
+
+        var secondEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource<HealthCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        HealthCheck check = new HealthCheck.Builder
+        {
+            ProbeCount = 1,
+            Probe = new GatedProbe(_ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    return Task.FromResult(HealthCheckResult.Healthy);
+                }
+                secondEntered.TrySetResult(true);
+                return secondRelease.Task;
+            }),
+        };
+
+        MultiGroupOptions options = new MultiGroupOptions.Builder
+        {
+            HealthCheck = check,
+            HealthCheckInterval = TimeSpan.MaxValue,
+        };
+
+        var conn = await ConnectionMultiplexer.ConnectGroupAsync([new ConnectionGroupMember(server0.GetClientConfig(), "m0")], options);
+        var typed = Assert.IsType<MultiGroupMultiplexer>(conn);
+
+        bool disposed = false;
+        int eventsAfterDispose = 0;
+        conn.ConnectionChanged += (_, _) =>
+        {
+            if (Volatile.Read(ref disposed)) Interlocked.Increment(ref eventsAfterDispose);
+        };
+
+        var checkTask = typed.RunHealthCheckAsync();
+        await WaitWithTimeoutAsync(secondEntered.Task, TimeSpan.FromSeconds(5));
+
+        await conn.DisposeAsync();
+        Volatile.Write(ref disposed, true);
+        secondRelease.TrySetResult(HealthCheckResult.Unhealthy);
+        await WaitWithTimeoutAsync(checkTask, TimeSpan.FromSeconds(5));
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, Volatile.Read(ref eventsAfterDispose));
+    }
+
+    [Fact]
+    public async Task RunHealthCheckAsync_MemberRemovedWhileProbing_DoesNotFireDisconnectedAfterRemoved()
+    {
+        using var server0 = new InProcessTestServer(log, endpoint: new DnsEndPoint("r0", 6379));
+        using var server1 = new InProcessTestServer(log, endpoint: new DnsEndPoint("r1", 6379));
+
+        var secondPassEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPassRelease = new TaskCompletionSource<HealthCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        HealthCheck check = new HealthCheck.Builder
+        {
+            ProbeCount = 1,
+            Probe = new GatedProbe(_ =>
+            {
+                if (Interlocked.Increment(ref calls) <= 2)
+                {
+                    return Task.FromResult(HealthCheckResult.Healthy);
+                }
+                secondPassEntered.TrySetResult(true);
+                return secondPassRelease.Task;
+            }),
+        };
+
+        MultiGroupOptions options = new MultiGroupOptions.Builder
+        {
+            HealthCheck = check,
+            HealthCheckInterval = TimeSpan.MaxValue,
+        };
+
+        var m0 = new ConnectionGroupMember(server0.GetClientConfig(), "m0");
+        var m1 = new ConnectionGroupMember(server1.GetClientConfig(), "m1");
+        await using var conn = await ConnectionMultiplexer.ConnectGroupAsync([m0, m1], options);
+        var typed = Assert.IsType<MultiGroupMultiplexer>(conn);
+
+        var m1Events = new List<GroupConnectionChangedEventArgs.ChangeType>();
+        conn.ConnectionChanged += (_, args) =>
+        {
+            if (ReferenceEquals(args.Group, m1))
+            {
+                lock (m1Events) m1Events.Add(args.Type);
+            }
+        };
+
+        var checkTask = typed.RunHealthCheckAsync();
+        await WaitWithTimeoutAsync(secondPassEntered.Task, TimeSpan.FromSeconds(5));
+
+        Assert.True(conn.Remove(m1));
+        secondPassRelease.TrySetResult(HealthCheckResult.Healthy);
+        await WaitWithTimeoutAsync(checkTask, TimeSpan.FromSeconds(5));
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        lock (m1Events)
+        {
+            Assert.Equal([GroupConnectionChangedEventArgs.ChangeType.Removed], m1Events);
         }
     }
 }

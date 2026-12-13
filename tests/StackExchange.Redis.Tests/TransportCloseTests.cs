@@ -42,18 +42,67 @@ public class TransportCloseTests(ITestOutputHelper output)
         Assert.Equal(ConnectionFailureType.SocketClosed, args.FailureType);
     }
 
+    [Fact]
+    public async Task HandshakeTimeoutShutdown_DoesNotHoldWrittenAwaitingResponseLock()
+    {
+        using var server = new InProcessTestServer(output);
+        PhysicalConnection? physicalRef = null;
+        ConnectionMultiplexer? muxRef = null;
+        var shutdownEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tunnel = new StreamTransportTunnel(
+            server.Tunnel,
+            onDropWrite: () =>
+            {
+                var mux = Volatile.Read(ref muxRef);
+                if (mux is null) return;
+                var phys = mux.GetServerSnapshot()[0].GetBridge(ConnectionType.Interactive, create: false)?.Physical;
+                if (phys is not null) Volatile.Write(ref physicalRef, phys);
+            },
+            onDispose: () =>
+            {
+                var phys = Volatile.Read(ref physicalRef);
+                if (phys is null || shutdownEntered.Task.IsCompleted) return;
+                if (Environment.StackTrace.IndexOf(nameof(PhysicalConnection.OnBridgeHeartbeat), StringComparison.Ordinal) < 0) return;
+                // PhysicalConnection.GetCounters acquires lock (_writtenAwaitingResponse). If OnBridgeHeartbeat
+                // invoked Shutdown() while still holding that lock, a worker thread calling GetCounters blocks
+                // until DisposeAsync() returns — proving the lock-order inversion.
+                bool acquiredOnOtherThread = Task.Run(() => phys.GetCounters(new ConnectionCounters(ConnectionType.Interactive))).Wait(TimeSpan.FromMilliseconds(250));
+                shutdownEntered.TrySetResult(acquiredOnOtherThread);
+            });
+
+        var config = server.GetClientConfig(withPubSub: false, defaultOnly: true);
+        config.Tunnel = tunnel;
+        config.ConnectTimeout = 1000;
+        config.AsyncTimeout = 100;
+        config.HeartbeatInterval = TimeSpan.FromMilliseconds(50);
+
+        await using var conn = await ConnectionMultiplexer.ConnectAsync(config);
+        Volatile.Write(ref muxRef, conn);
+
+        // Force a reconnect whose handshake writes are dropped so OnBridgeHeartbeat times out
+        // the handshake completion message and invokes Shutdown(ConnectionFailureType.UnableToConnect).
+        tunnel.DropWritesOnNextConnect = true;
+        tunnel.Interactive!.CloseAsIfByPeer();
+
+        var completed = await Task.WhenAny(shutdownEntered.Task, Task.Delay(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Same(shutdownEntered.Task, completed);
+        bool acquiredWithoutDeadlock = await shutdownEntered.Task;
+        Assert.True(acquiredWithoutDeadlock, "PhysicalConnection.OnBridgeHeartbeat invoked Shutdown() while holding _writtenAwaitingResponse lock.");
+    }
+
     /// <summary>Connects through the in-process server's tunnel, but hands the client a <see cref="DuplexTransport"/>
     /// over that stream instead of the stream itself.</summary>
-    private sealed class StreamTransportTunnel(Tunnel inner) : Tunnel
+    private sealed class StreamTransportTunnel(Tunnel inner, Action? onDropWrite = null, Action? onDispose = null) : Tunnel
     {
         public StreamTransport? Interactive { get; private set; }
+        public volatile bool DropWritesOnNextConnect;
 
         public override async ValueTask<DuplexTransport?> ConnectTransportAsync(
             EndPoint endpoint, ConnectionType connectionType, TlsOptions tls, CancellationToken cancellationToken)
         {
             var stream = await inner.BeforeAuthenticateAsync(endpoint, connectionType, null, cancellationToken)
                 ?? throw new InvalidOperationException($"No in-process node at {endpoint}");
-            var transport = new StreamTransport(stream);
+            var transport = new StreamTransport(stream, DropWritesOnNextConnect, onDropWrite, onDispose);
             if (connectionType == ConnectionType.Interactive) Interactive = transport;
             return transport;
         }
@@ -61,13 +110,13 @@ public class TransportCloseTests(ITestOutputHelper output)
 
     /// <summary>A transport over a stream, with two levers for the test: drop what is written, and close the way
     /// a transport does when its peer goes away - <see cref="TransportReceiver.OnClosed"/> with no fault.</summary>
-    private sealed class StreamTransport(Stream stream) : DuplexTransport
+    private sealed class StreamTransport(Stream stream, bool dropWritesInitially = false, Action? onDropWrite = null, Action? onDispose = null) : DuplexTransport
     {
         private readonly CancellationTokenSource _peerClosed = new();
         private readonly TaskCompletionSource<bool> _dropped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private byte[] _staged = new byte[1024];
         private int _stagedCount, _closed;
-        private volatile bool _dropWrites;
+        private volatile bool _dropWrites = dropWritesInitially;
         private TransportReceiver? _receiver;
 
         public Task<bool> Dropped => _dropped.Task;
@@ -92,6 +141,7 @@ public class TransportCloseTests(ITestOutputHelper output)
             {
                 if (_dropWrites)
                 {
+                    onDropWrite?.Invoke();
                     _dropped.TrySetResult(true);
                 }
                 else
@@ -112,6 +162,7 @@ public class TransportCloseTests(ITestOutputHelper output)
 
         public override ValueTask DisposeAsync()
         {
+            onDispose?.Invoke();
             _peerClosed.Cancel();
             return default;
         }
