@@ -88,13 +88,15 @@ default (`maintMovingEndpointType=Auto`), working out the right form per connect
 
 The TLS split is about certificate validation: a certificate carrying DNS names cannot validate a bare address,
 so an encrypted connection asks for names. Where there is no address to classify - a tunnel that supplies its own
-stream or transport with no socket, a Unix domain socket - the client asks for `none` rather than guessing, and falls
-back to reconnecting the way it originally connected.
+stream with no socket, a transport that does not report a `RemoteEndPoint`, a Unix domain socket - the client asks for
+`none` rather than guessing, and falls back to reconnecting the way it originally connected.
 
 A tunnel that does connect a socket, such as the built-in HTTP proxy (`tunnel=http:...`), is classified by the address
 that socket reached, which is the proxy's. When the server names a replacement, the tunnel is told about it: the HTTP
 proxy asks for it in its `CONNECT`, and a custom `Tunnel` receives it as `connectTo` in
 `GetSocketConnectEndpointAsync(endpoint, connectTo, ...)` and `BeforeAuthenticateAsync(endpoint, connectTo, ...)`.
+A tunnel that supplies its own transport is classified by the address the transport reports as its `RemoteEndPoint`,
+and receives the replacement as `connectTo` in `ConnectTransportAsync(endpoint, connectTo, ...)`.
 The logical endpoint still decides identity and the TLS host.
 
 This matters more than it sounds. Without a named replacement, a handoff has to wait for DNS to be repointed,
